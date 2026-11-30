@@ -7,8 +7,10 @@ Strategy (original, written for the agent-fun/replay/v2 harness):
   least 8% from its creation price, net SOL inflow of at least 0.5 SOL,
   at least 3 buy trades from at least 3 distinct wallets, price still
   near its high since creation, and real SOL reserves of at least 1 SOL
-  (so the 1%-of-reserve size cap allows a meaningful buy). Coins that
-  already ran more than 60% are never chased.
+  (so the 1%-of-reserve size cap allows a meaningful buy). A buy is
+  skipped when the curve's reserves are stale — older than the newest
+  trade on the tape — so entry price and size are never computed from
+  outdated reserves. Coins that already ran more than 60% are never chased.
 * One entry per coin, fixed fractional sizing: at most 0.15 SOL
   (1.5% of the 10 SOL starting capital), never less than the 0.01 SOL
   minimum round trip, and never more than the harness size cap.
@@ -108,6 +110,7 @@ class Tape:
         "trades",
         "buyers",
         "big_sell",
+        "last_trade_slot",
     )
 
     def __init__(self, base_price, created_slot):
@@ -120,6 +123,7 @@ class Tape:
         self.trades = 0
         self.buyers = set()
         self.big_sell = False
+        self.last_trade_slot = created_slot
 
 
 class Position:
@@ -182,6 +186,7 @@ def on_batch(state, batch):
             if tape is None:
                 continue
             tape.trades += 1
+            tape.last_trade_slot = e.get("slot", tape.last_trade_slot)
             sol = int(e.get("sol_amount", "0") or "0")
             if e.get("is_buy"):
                 tape.buy_sol += sol
@@ -286,6 +291,8 @@ def on_batch(state, batch):
                 continue
             if state.slot - tape.created_slot > MAX_AGE_SLOTS:
                 continue
+            if curve.reserves_slot < tape.last_trade_slot:
+                continue  # reserves stale: price and size cap would use old data
             if curve.real_quote_reserves < MIN_REAL_QUOTE_LAMPORTS:
                 continue
             if tape.buy_trades < min_buys or len(tape.buyers) < min_buyers:
